@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, Notification, nativeImage, shell, dialog, session, powerMonitor } = require("electron")
+const { app, BrowserWindow, Tray, Menu, Notification, nativeImage, shell, dialog, session, powerMonitor, ipcMain, globalShortcut, screen } = require("electron")
 const path = require("node:path")
 const fs = require("node:fs")
 const { BASE, START, PARTITION, classifyUrl, returnAfterLogin, roomLink, unreadFor, roomTitle, notificationCandidates, alertHours, requestDecision, createLoginReturn } = require("./rules.cjs")
@@ -12,6 +12,60 @@ app.setAppUserModelId("com.timeofpassion.slack")
 const iconPath = path.join(__dirname, "assets", "icon.png")
 let mainWindow, tray, updates, previous, polling = false, quitting = false
 let menuSignature = "", pollQueued = false, sessionEpoch = 0
+
+const { createMemoWindows, validMemoSender } = require("./memo-windows.cjs")
+let memos, memoSessionCheck
+async function syncMemoSession() {
+  if (memoSessionCheck) return memoSessionCheck
+  const epoch = sessionEpoch
+  memoSessionCheck = (async () => {
+    try {
+      const response = await session.fromPartition(PARTITION).fetch(BASE + "/api/memos/session", {
+        credentials: "include", cache: "no-store", signal: AbortSignal.timeout(8000),
+      })
+      if (epoch !== sessionEpoch) return null
+      if (response.status === 401 || response.status === 403) { memos?.setOwner(null); return null }
+      if (!response.ok) return null
+      const data = await response.json()
+      if (epoch !== sessionEpoch || typeof data.ownerId !== "string") return null
+      memos?.setOwner(data.ownerId)
+      return data.ownerId
+    } catch { return null }
+    finally { memoSessionCheck = null }
+  })()
+  return memoSessionCheck
+}
+async function newMemo() {
+  if (await syncMemoSession()) { if (!memos.open("new")) show(mainWindow, BASE + "/memos") }
+  else show(mainWindow, BASE + "/memos")
+}
+function connectMemos() {
+  const file = path.join(app.getPath("userData"), "memo-windows.json")
+  memos = createMemoWindows({
+    createWindow: (url, options) => makeWindow(url, true, options),
+    displays: () => screen.getAllDisplays().map(d => d.workArea),
+    load: () => JSON.parse(fs.readFileSync(file, "utf8")),
+    save: data => { fs.writeFileSync(file + ".tmp", JSON.stringify(data)); fs.renameSync(file + ".tmp", file) },
+  })
+  ipcMain.handle("memos:ready", event => validMemoSender(event) ? syncMemoSession().then(() => {}) : undefined)
+  ipcMain.handle("memos:open", async (event, id) => {
+    if (!validMemoSender(event) || typeof id !== "string" || !await syncMemoSession()) return false
+    return memos.open(id)
+  })
+  ipcMain.handle("memos:pin", async (event, value) => {
+    if (!validMemoSender(event) || !await syncMemoSession()) return false
+    return memos.pin(BrowserWindow.fromWebContents(event.sender), value)
+  })
+  ipcMain.handle("memos:pinned", event => {
+    if (!validMemoSender(event)) return false
+    const win = BrowserWindow.fromWebContents(event.sender)
+    return memos.isMemo(win) && win.isAlwaysOnTop()
+  })
+  if (!globalShortcut.register("CommandOrControl+Alt+N", () => void newMemo())) safeLog("memo-shortcut-unavailable")
+  void syncMemoSession()
+  setInterval(() => void syncMemoSession(), 15000).unref()
+}
+
 const loginReturns = new Map()
 let unreadRooms = [], names = new Map(), namesFetchedAt = 0
 function safeLog(event) {
@@ -38,9 +92,10 @@ function show(win, url) {
 function openExternal(url) {
   if (classifyUrl(url) === "external" && allowNavigation("external", url)) shell.openExternal(url).catch(() => safeLog("external-open-failed"))
 }
-function makeWindow(url = START, secondary = false) {
+function makeWindow(url = START, secondary = false, memoOptions) {
   const win = new BrowserWindow({
-    width: 1360, height: 900, minWidth: 360, minHeight: 600,
+    width: 1360, height: 900, minWidth: 360, minHeight: memoOptions ? 300 : 600,
+    ...(memoOptions ? { ...memoOptions.bounds, alwaysOnTop: memoOptions.pinned, autoHideMenuBar: true } : {}),
     title: "열정의시간", icon: iconPath, backgroundColor: "#fff9f8", show: false,
     webPreferences: { partition: PARTITION, preload: path.join(__dirname, "preload.cjs"),
       additionalArguments: ["--app-version=" + app.getVersion()],
@@ -85,7 +140,7 @@ function makeWindow(url = START, secondary = false) {
   win.webContents.on("will-navigate", navigation)
   win.webContents.on("will-redirect", navigation)
   win.webContents.on("will-attach-webview", e => e.preventDefault())
-  win.webContents.on("did-finish-load", poll)
+  win.webContents.on("did-finish-load", () => { void poll(); if(memos) void syncMemoSession() })
   win.webContents.on("will-prevent-unload", event => {
     if (quitting) { event.preventDefault(); return }
     const answer = dialog.showMessageBoxSync(win, { type: "question", buttons: ["계속 작성", "이동"], defaultId: 0, cancelId: 0,
@@ -113,6 +168,8 @@ function refreshMenus() {
   const auto = app.getLoginItemSettings({ name: "슬랙" }).openAtLogin
   const items = [
     { label: "열정의시간 열기", click: () => show(mainWindow) },
+    { label: "새 메모", accelerator: "CmdOrCtrl+Alt+N", registerAccelerator: false, click: () => void newMemo() },
+    { label: "메모장 열기", click: () => show(mainWindow, BASE + "/memos") },
     { label: `안 읽은 대화 (${unreadRooms.reduce((n, r) => n + unreadFor(r), 0)}개 메시지)`, enabled: unreadRooms.length > 0,
       submenu: unreadRooms.map(r => ({ label: `${roomTitle(r, names).replaceAll("&", "&&").replace(/[\r\n]/g, " ")} · ${unreadFor(r)}`, click: () => show(mainWindow, roomLink(r.id)) })) },
     { type: "separator" },
@@ -184,7 +241,8 @@ async function poll() {
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on("second-instance", () => show(mainWindow))
-  app.on("before-quit", () => { quitting = true })
+  app.on("before-quit", () => { quitting = true; memos?.quitting() })
+  app.on("will-quit", () => globalShortcut.unregisterAll())
   app.on("window-all-closed", event => event.preventDefault())
   app.whenReady().then(() => {
     const chatSession = session.fromPartition(PARTITION)
@@ -213,7 +271,7 @@ else {
     chatSession.webRequest.onCompleted({ urls: [`${BASE}/api/chat/channels/*/read`, `${BASE}/api/chat/channels/*/reads`, `${BASE}/api/auth/signout`] }, details => {
       if (details.method === "POST" && details.statusCode >= 200 && details.statusCode < 300) {
         if (new URL(details.url).pathname === "/api/auth/signout") {
-          sessionEpoch++; previous = null; names = new Map(); namesFetchedAt = 0; updateUnread([])
+          sessionEpoch++; memos?.setOwner(null); previous = null; names = new Map(); namesFetchedAt = 0; updateUnread([])
         } else poll()
       }
     })
@@ -226,8 +284,8 @@ else {
         changed: refreshMenus, log: safeLog, currentVersion: app.getVersion(),
         getIdleTime: () => powerMonitor.getSystemIdleTime(),
         isHidden: () => BrowserWindow.getAllWindows().every(win => !win.isVisible()),
-        beforeInstall: () => { quitting = true },
-        installFailed: () => { quitting = false },
+        beforeInstall: () => { quitting = true; memos?.quitting() },
+        installFailed: () => { quitting = false; memos?.quitting(false) },
         notify: body => {
           if (Notification.isSupported()) new Notification({ title: "열정의시간", body, icon: iconPath }).show()
         },
@@ -241,6 +299,7 @@ else {
       setTimeout(() => updates.check(), 15000)
       setInterval(() => updates.check(), 10 * 60 * 1000).unref()
     }
+    connectMemos()
     refreshMenus()
     setInterval(poll, 15000).unref()
     app.on("activate", () => show(mainWindow))
