@@ -42,6 +42,20 @@ test("닫기는 창 복원 목록에서만 빼고 메모 데이터 요청을 보
   const restored=fixture(f.saved());restored.manager.setOwner("alice")
   assert.equal(restored.windows.length,0)
 })
+test("앱 재실행 시 생성 중인 메모를 같은 ID로 재시도하고 저장 후에는 상세를 연다",()=>{
+  const f=fixture();f.manager.setOwner("alice");f.manager.open("new")
+  const pendingUrl=f.windows[0].url
+  const draftId=new URL(pendingUrl).searchParams.get("draft")
+  assert.ok(draftId)
+  const resumed=fixture(f.saved());resumed.manager.setOwner("alice")
+  assert.equal(resumed.windows[0].url,pendingUrl)
+  const savedUrl="https://intranet.timeofpassion.com/memo-window/"+draftId
+  resumed.windows[0].webContents.emit("did-navigate-in-page",{},savedUrl,false)
+  assert.equal(resumed.saved().users[0].notes[0].pending,true)
+  resumed.windows[0].webContents.emit("did-navigate-in-page",{},savedUrl,true)
+  const restored=fixture(resumed.saved());restored.manager.setOwner("alice")
+  assert.equal(restored.windows[0].url,savedUrl)
+})
 test("분리된 모니터의 저장 좌표는 현재 화면 안으로 옮긴다",()=>{
   const f=fixture({users:[{owner:"alice",notes:[{id,open:true,pinned:false,bounds:{x:8000,y:-2000,width:420,height:520}}]}]})
   f.manager.setOwner("alice")

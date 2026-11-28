@@ -21,7 +21,7 @@ function createMemoWindows({createWindow,displays,load,save}) {
   try {
     for(const user of load()?.users??[]) {
       if(typeof user.owner!=="string"||!Array.isArray(user.notes))continue
-      users.set(user.owner,user.notes.filter(n=>ID.test(n.id)).slice(0,100).map(n=>({id:n.id,open:!!n.open,pinned:!!n.pinned,bounds:n.bounds})))
+      users.set(user.owner,user.notes.filter(n=>ID.test(n.id)).slice(0,100).map(n=>({id:n.id,open:!!n.open,pinned:!!n.pinned,bounds:n.bounds,pending:!!n.pending})))
     }
   }catch{}
   const persist=()=>{try{save({users:[...users].map(([owner,notes])=>({owner,notes}))})}catch{}}
@@ -33,10 +33,17 @@ function createMemoWindows({createWindow,displays,load,save}) {
     if(windows.size>=30)return false
     const notes=users.get(owner)||[]
     let record=notes.find(n=>n.id===id)
-    if(!record){record={id,open:true,pinned:false};notes.push(record);users.set(owner,notes)}
+    if(!record){record={id,open:true,pinned:false,pending:value==="new"};notes.push(record);users.set(owner,notes)}
     record.open=true;record.bounds=visibleBounds(record.bounds,displays())
-    const win=createWindow(BASE+(value==="new"?"/memo-window/new?draft="+id:"/memo-window/"+id),{bounds:record.bounds,pinned:record.pinned})
+    const memoUrl=BASE+"/memo-window/"+id
+    const win=createWindow(record.pending?BASE+"/memo-window/new?draft="+id:memoUrl,{bounds:record.bounds,pinned:record.pinned})
     windows.set(id,win)
+    if(record.pending)win.webContents.on("did-navigate-in-page",(_event,url,isMainFrame)=>{
+      // 웹에서 서버 저장을 확인한 뒤 같은 창의 주소를 메모 상세 주소로 바꾼다.
+      if(!record.pending||!isMainFrame||url!==memoUrl)return
+      record.pending=false
+      persist()
+    })
     const remember=()=>{if(win.isDestroyed())return;record.bounds=win.getBounds();record.pinned=win.isAlwaysOnTop();persist()}
     win.on("move",remember);win.on("resize",remember)
     win.on("closed",()=>{windows.delete(id);if(!changing&&!quitting){record.open=false;persist()}})
