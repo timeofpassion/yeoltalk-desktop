@@ -12,8 +12,27 @@ function visibleBounds(bounds,displays) {
   const area=displays.find(d=>bounds&&bounds.x<d.x+d.width&&bounds.x+80>d.x&&bounds.y<d.y+d.height&&bounds.y+40>d.y)||displays[0]||{x:0,y:0,width:1440,height:900}
   const width=Math.min(area.width,Math.max(360,Number(bounds?.width)||420))
   const height=Math.min(area.height,Math.max(300,Number(bounds?.height)||520))
-  return {width,height,x:Math.max(area.x,Math.min(area.x+area.width-width,Number(bounds?.x)||area.x+40)),
-    y:Math.max(area.y,Math.min(area.y+area.height-height,Number(bounds?.y)||area.y+60))}
+  const x=Number.isFinite(bounds?.x)?bounds.x:area.x+40
+  const y=Number.isFinite(bounds?.y)?bounds.y:area.y+60
+  return {width,height,x:Math.max(area.x,Math.min(area.x+area.width-width,x)),
+    y:Math.max(area.y,Math.min(area.y+area.height-height,y))}
+}
+function newMemoBounds(displays,occupied) {
+  const first=visibleBounds(undefined,displays)
+  const area=displays[0]
+  if (!area) return first
+  const gap=16
+  const right=area.x+area.width-first.width
+  const bottom=area.y+area.height-first.height
+  for(let y=first.y;y<=bottom;y+=first.height+gap) {
+    for(let x=first.x;x<=right;x+=first.width+gap) {
+      const overlaps=occupied.some(other=>x<other.x+other.width+gap&&x+first.width+gap>other.x
+        && y<other.y+other.height+gap&&y+first.height+gap>other.y)
+      if(!overlaps) return {...first,x,y}
+    }
+  }
+  const offset=(occupied.length%8)*24
+  return {...first,x:Math.min(first.x+offset,right),y:Math.min(first.y+offset,bottom)}
 }
 function createMemoWindows({createWindow,displays,load,save}) {
   let owner=null,changing=false,quitting=false
@@ -34,7 +53,9 @@ function createMemoWindows({createWindow,displays,load,save}) {
     const notes=users.get(owner)||[]
     let record=notes.find(n=>n.id===id)
     if(!record){record={id,open:true,pinned:false,pending:value==="new"};notes.push(record);users.set(owner,notes)}
-    record.open=true;record.bounds=visibleBounds(record.bounds,displays())
+    record.open=true
+    const screens=displays()
+    record.bounds=record.bounds?visibleBounds(record.bounds,screens):newMemoBounds(screens,[...windows.values()].map(win=>win.getBounds()))
     const memoUrl=BASE+"/memo-window/"+id
     const win=createWindow(record.pending?BASE+"/memo-window/new?draft="+id:memoUrl,{bounds:record.bounds,pinned:record.pinned})
     windows.set(id,win)
