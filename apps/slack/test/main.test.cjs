@@ -139,7 +139,7 @@ test("자동 적용 시 창 닫기·작성 중 확인 대화상자가 종료를 
 
 test("표시 이름을 바꾸어도 기존 앱 식별자·세션·업데이트·자동실행 파일명 유지", () => {
   const pkg = require("../package.json")
-  assert.equal(pkg.version, "0.2.0")
+  assert.equal(pkg.version, require("../package-lock.json").version)
   assert.equal(pkg.build.appId, "com.timeofpassion.slack")
   assert.equal(pkg.build.productName, "열정의시간")
   assert.equal(pkg.build.nsis.shortcutName, "열정의시간")
