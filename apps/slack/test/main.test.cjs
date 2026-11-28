@@ -28,6 +28,7 @@ async function fixture() {
     fetch: async (...args) => { calls.fetch.push(args); return response },
   }
   const electron = {
+    ipcMain: { handle() {} }, globalShortcut: { register: () => true, unregisterAll() {} }, screen: { getAllDisplays: () => [] },
     app, BrowserWindow: Object.assign(function (options) { windowOptions = options; return win }, { getFocusedWindow: () => win, getAllWindows: () => [win] }),
     Tray: function () { return { on() {}, setContextMenu() {} } },
     Menu: { buildFromTemplate: value => value, setApplicationMenu: value => { appMenu = value } },
@@ -74,7 +75,7 @@ test("main이 실제 앱 버전을 인자로 전달하고 15초 후·10분마다
 test("정책은 공개 GET·캐시 없이 읽고 404면 무시", async () => {
   const f = await fixture()
   assert.deepEqual(await f.updater.readPolicy(), { minVersion: "0.1.7" })
-  const [url, options] = f.calls.fetch[0]
+  const [url, options] = f.calls.fetch.find(([url]) => url === `${BASE}/api/desktop/policy`)
   assert.equal(url, `${BASE}/api/desktop/policy`)
   assert.equal(options.method, "GET"); assert.equal(options.credentials, "omit"); assert.equal(options.cache, "no-store")
   assert.ok(options.signal)
@@ -138,7 +139,7 @@ test("자동 적용 시 창 닫기·작성 중 확인 대화상자가 종료를 
 
 test("표시 이름을 바꾸어도 기존 앱 식별자·세션·업데이트·자동실행 파일명 유지", () => {
   const pkg = require("../package.json")
-  assert.equal(pkg.version, "0.2.0")
+  assert.equal(pkg.version, require("../package-lock.json").version)
   assert.equal(pkg.build.appId, "com.timeofpassion.slack")
   assert.equal(pkg.build.productName, "열정의시간")
   assert.equal(pkg.build.nsis.shortcutName, "열정의시간")
